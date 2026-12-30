@@ -1,8 +1,11 @@
 # Save as .github/workflows/fossa.yml
-# Runs only when started by hand: Actions > FOSSA (manual) > Run workflow
-name: FOSSA (manual)
+# Runs on every pull request into main, and by hand:
+# Actions > FOSSA > Run workflow
+name: FOSSA
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -17,17 +20,26 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older, unfinished scan.
+concurrency:
+  group: fossa-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   FOSSA_VERSION: 3.24.1
   FOSSA_SHA256: d1a8c79020f465d9b4efb57d713f59a9cb7d3ed324b873238eb8178c54a8b40d
 
 jobs:
   fossa-scan:
+    # Pull requests from forks don't receive the API key, so they are skipped.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       FOSSA_API_KEY: ${{ secrets.FOSSA_API_KEY }}
-      BRANCH: ${{ github.ref_name }}
+      BRANCH: ${{ github.head_ref || github.ref_name }}
+      # Pull requests always use the "new issues" mode.
+      MODE: ${{ github.event_name == 'pull_request' && 'fail on new issues compared to main' || inputs.mode }}
       TITLE: Sci2Code (GitHub Actions)
     steps:
       - name: Get the code of the chosen branch
@@ -57,7 +69,7 @@ jobs:
         run: fossa analyze --include-unused-deps --title "$TITLE" --revision "$GITHUB_SHA" --branch "$BRANCH"
 
       - name: Get the code of main
-        if: inputs.mode == 'fail on new issues compared to main'
+        if: env.MODE == 'fail on new issues compared to main'
         uses: actions/checkout@v7
         with:
           ref: main
@@ -65,7 +77,7 @@ jobs:
           persist-credentials: false
 
       - name: Scan main and fail on new issues
-        if: inputs.mode == 'fail on new issues compared to main'
+        if: env.MODE == 'fail on new issues compared to main'
         run: |
           BASE_SHA="$(git -C baseline rev-parse HEAD)"
           if [ "$BASE_SHA" = "$GITHUB_SHA" ]; then
@@ -76,5 +88,5 @@ jobs:
           fossa test --revision "$GITHUB_SHA" --diff "$BASE_SHA" --timeout 900
 
       - name: Fail on any issue
-        if: inputs.mode == 'fail on any issue'
+        if: env.MODE == 'fail on any issue'
         run: fossa test --revision "$GITHUB_SHA" --timeout 900
